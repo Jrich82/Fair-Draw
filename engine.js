@@ -485,6 +485,50 @@
   }
 
   /** The exact string an entropy source contributes to the Draw ID. */
+  /**
+   * Judge a drand-seeded receipt against what the drand mirrors served for
+   * its round. Pure: the caller does the fetching, so the CLI and the page
+   * reach the same verdict from the same answers.
+   *
+   * `answers` holds one `randomness` string per mirror that answered for the
+   * round (mirrors that failed are simply left out); `asked` is how many
+   * mirrors were tried. Call it with no answers first: a receipt that is not
+   * worth fetching for comes back as 'fail' straight away, a fetchable one as
+   * 'unknown'.
+   *
+   * @returns {null | {state: 'ok'|'fail'|'unknown', detail: string}}
+   *   null when the receipt's client seed was not taken from drand.
+   */
+  function judgeBeacon (receipt, answers, asked) {
+    const e = receipt && receipt.entropy
+    if (!e || e.source !== 'drand') return null
+    if (!Number.isInteger(e.round) || e.round < 1) {
+      return { state: 'fail', detail: 'the receipt names no valid drand round' }
+    }
+    if (e.chain !== undefined && !/^[0-9a-f]{64}$/.test(String(e.chain))) {
+      return { state: 'fail', detail: 'the receipt names an invalid drand chain' }
+    }
+    const got = (answers || []).filter(a => typeof a === 'string' && a.length)
+    if (!got.length) {
+      return { state: 'unknown', detail: 'no drand mirror could be reached, so the seed could not be checked' }
+    }
+    const distinct = [...new Set(got)]
+    if (distinct.length > 1) {
+      return { state: 'fail', detail: 'mirrors disagree about round ' + e.round + ' - do not trust this draw' }
+    }
+    if (distinct[0] !== receipt.clientSeed) {
+      return {
+        state: 'fail',
+        detail: 'round ' + e.round + ' published ' + distinct[0] + ' but the receipt used ' + receipt.clientSeed
+      }
+    }
+    return {
+      state: 'ok',
+      detail: got.length + ' of ' + (asked || got.length) + ' mirrors agree that round ' + e.round +
+        ' is exactly the client seed used'
+    }
+  }
+
   function entropyKey (entropy) {
     if (!entropy || entropy.source === 'manual') return 'manual'
     if (entropy.source === 'drand') {
@@ -707,8 +751,9 @@
     if (f.rosterKind === 'tickets') {
       const entries = []
       for (const t of lines) {
-        const m = t.match(/^(.*?)\s*[,x]\s*(\d+)\s*$/i)
-        const e = m ? { holder: m[1].trim(), entries: parseInt(m[2], 10) } : { holder: t, entries: 1 }
+        // "Ada, 5" or "Ada x 5"; the x needs a space before it so "alex2024" stays a name.
+        const m = t.match(/^(.*?)(?:\s*,\s*(\d+)|\s+x\s*(\d+))\s*$/i)
+        const e = m ? { holder: m[1].trim(), entries: parseInt(m[2] || m[3], 10) } : { holder: t, entries: 1 }
         if (e.holder.length && e.entries > 0) entries.push(e)
       }
       const total = entries.reduce((a, e) => a + e.entries, 0)
@@ -741,7 +786,7 @@
     sha256, sha256Hex, hmacSha256, toHex, utf8,
     randomSeedHex, FairRng,
     MODES, drawId, run, verifyReceipt, paramsFromFields, makeTickets, holderOf, makeRange, rosterKey, resolveRoster,
-    entropyKey, drandRoundAt, drandRoundTime,
+    entropyKey, drandRoundAt, drandRoundTime, judgeBeacon,
     DRAND: { chain: DRAND_QUICKNET, genesis: DRAND_GENESIS, period: DRAND_PERIOD },
     constants: { RPG_HP, RPG_MISS_PCT, RPG_CRIT_PCT, RPG_ROUND_CAP, FINISHERS, VERBS }
   }

@@ -46,11 +46,14 @@ var toEasy = el('button', { 'class': 'btn small', id: 'wiz-open', text: '✨ Eas
 var nav = header.querySelector('nav'); if (nav) nav.appendChild(toEasy);
 
 function enter() { document.body.classList.add('wiz'); try { localStorage.setItem('fd.ui', 'easy'); } catch (e) {} UI.show('setup'); go(step >= 3 && !S.locked ? 3 : step); }
-function leave(tab) { document.body.classList.remove('wiz'); try { localStorage.setItem('fd.ui', 'classic'); } catch (e) {} UI.show(tab || 'setup'); }
+// Only the explicit "Classic / advanced mode" link remembers classic for next
+// visit. Opening the verifier or the raw fields is a detour: the next visit
+// should still land in easy setup.
+function leave(tab, remember) { document.body.classList.remove('wiz'); if (remember) { try { localStorage.setItem('fd.ui', 'classic'); } catch (e) {} } UI.show(tab || 'setup'); }
 
 var dots = el('div', { 'class': 'wiz-dots' });
 ['Add names', 'Pick a game', 'Start'].forEach(function (t, i) { dots.appendChild(el('span', { 'data-i': String(i + 1), text: (i + 1) + ' · ' + t })); });
-var classicLink = el('button', { 'class': 'wiz-link', id: 'wiz-classic', text: 'Classic / advanced mode →', onclick: function () { leave('setup'); } });
+var classicLink = el('button', { 'class': 'wiz-link', id: 'wiz-classic', text: 'Classic / advanced mode →', onclick: function () { leave('setup', true); } });
 root.appendChild(el('div', { 'class': 'wiz-top' }, [dots, classicLink]));
 var screens = {};
 function screen(id) { var s = el('div', { 'class': 'wiz-screen hidden', id: 'wiz-' + id }); root.appendChild(s); screens[id] = s; return s; }
@@ -302,10 +305,24 @@ function onFinish() {
   running = false;
   if (!S.receipt.serverSeed && !$('reveal').disabled) click($('reveal'));
   var ok = false; try { ok = !!F.verifyReceipt(S.receipt).ok; } catch (e) { ok = false; }
-  S.verified = ok;
-  setTimeout(function () { showWinner(ok); }, params.get('fast') ? 50 : 1600);
+  S.verified = false;
+  // The badge also waits for the drand seed check (runs during the pause).
+  var rec = S.receipt;
+  var pause = new Promise(function (res) { setTimeout(res, params.get('fast') ? 50 : 1600); });
+  Promise.all([ok ? UI.checkBeacon(rec) : Promise.resolve(null), pause]).then(function (v) {
+    if (S.receipt !== rec) return;
+    var b = v[0];
+    var state = !ok || (b && b.state === 'fail') ? 'bad' : (b && b.state === 'unknown' ? 'unchecked' : 'ok');
+    S.verified = state === 'ok';
+    showWinner(state);
+  });
 }
-function showWinner(ok) {
+var BADGE = {
+  ok: '✓ Verified fair — server seed revealed and replayed',
+  unchecked: '⚠ Replayed, but drand could not be reached to check the seed',
+  bad: '✗ Receipt did not verify'
+};
+function showWinner(state) {
   root.classList.remove('playing');
   s4.innerHTML = '';
   var w = S.result.winners;
@@ -314,7 +331,7 @@ function showWinner(ok) {
   if (w.length > 1) s4.appendChild(el('div', { 'class': 'wiz-also', text: 'Also winning: ' + w.slice(1).join(', ') }));
   var alts = (S.result.standings || []).slice(S.winnerCount);
   if (alts.length) s4.appendChild(el('div', { 'class': 'hint', text: 'Alternates: ' + alts.join(', ') }));
-  s4.appendChild(el('div', { 'class': 'wiz-badge ' + (ok ? 'ok' : 'bad'), id: 'wiz-verdict', text: ok ? '✓ Verified fair — server seed revealed and replayed' : '✗ Receipt did not verify' }));
+  s4.appendChild(el('div', { 'class': 'wiz-badge ' + (state === 'ok' ? 'ok' : (state === 'unchecked' ? 'warn' : 'bad')), id: 'wiz-verdict', text: BADGE[state] || BADGE.bad }));
   s4.appendChild(el('button', { 'class': 'btn primary big', id: 'wiz-card', text: '🖼 Download winner card', onclick: function () { click($('dl-card')); } }));
   s4.appendChild(el('button', { 'class': 'btn go big', id: 'wiz-again', text: '🔁 Draw again (new commitment)', onclick: function () { reset(); go(3); click(startBtn); } }));
   var proof = el('details', { 'class': 'wiz-proof', id: 'wiz-proof' });

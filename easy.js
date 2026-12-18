@@ -8,7 +8,9 @@
   else root.FairEasy = factory()
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict'
-  var TICKET = /^(.*?)\s*(?:[,x]\s*(\d+)|,\s*(-\d+))\s*$/i
+  // "Name, 5" or "Name x 5". The x must stand apart from the name (a space
+  // before it), so names like "alex2024" or "Rex 3" stay whole names.
+  var TICKET = /^(.*?)(?:\s*,\s*(-?\d+)|\s+x\s*(\d+))\s*$/i
   // "Name, 1.5" / "Name, +2" / "Name, 0x10": looks like a count but isn't a whole number
   var NEAR_COUNT = /^([^,]+),\s*[+-]?\.?\d[\w.]*\s*$/
 
