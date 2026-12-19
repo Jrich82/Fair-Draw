@@ -520,7 +520,7 @@ Harper</textarea>
 
 </div>
 
-<script src="engine.js?v=3"></script>
+<script src="engine.js?v=4"></script>
 <script src="visual.js"></script>
 <script src="vendor/qrcode.js"></script>
 <script>
@@ -641,8 +641,9 @@ function readTicketEntries() {
   $('tickets').value.split(/\r?\n/).forEach(function (line) {
     var t = line.trim();
     if (!t) return;
-    var m = t.match(/^(.*?)\s*[,x]\s*(\d+)\s*$/i);
-    if (m) out.push({ holder: m[1].trim(), entries: parseInt(m[2], 10) });
+    // "Ada, 5" or "Ada x 5"; the x needs a space before it so "alex2024" stays a name.
+    var m = t.match(/^(.*?)(?:\s*,\s*(\d+)|\s+x\s*(\d+))\s*$/i);
+    if (m) out.push({ holder: m[1].trim(), entries: parseInt(m[2] || m[3], 10) });
     else out.push({ holder: t, entries: 1 });
   });
   return out.filter(function (e) { return e.holder.length && e.entries > 0; });
@@ -899,19 +900,29 @@ var DRAND_MIRRORS = [
   'https://drand.cloudflare.com'
 ];
 
-function drandUrl(base, round) {
-  return base + '/' + F.DRAND.chain + '/public/' + round;
+function drandUrl(base, round, chain) {
+  return base + '/' + (chain || F.DRAND.chain) + '/public/' + round;
+}
+
+var DRAND_TIMEOUT_MS = 8000;   // a hung mirror counts as no answer, never a stall
+
+/** Ask every mirror for one round. Resolves with the answers that came back. */
+function fetchDrandAnswers(round, chain) {
+  return Promise.all(DRAND_MIRRORS.map(function (m) {
+    var ask = fetch(drandUrl(m, round, chain), { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        return j && j.round === round && typeof j.randomness === 'string' ? { mirror: m, randomness: j.randomness } : null;
+      })
+      .catch(function () { return null; });
+    var late = new Promise(function (res) { setTimeout(function () { res(null); }, DRAND_TIMEOUT_MS); });
+    return Promise.race([ask, late]);
+  })).then(function (results) { return results.filter(Boolean); });
 }
 
 /** Fetch one round from every mirror. Resolves with agreement info. */
 function fetchDrandRound(round) {
-  return Promise.all(DRAND_MIRRORS.map(function (m) {
-    return fetch(drandUrl(m, round), { cache: 'no-store' })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (j) { return j && j.round === round ? { mirror: m, randomness: j.randomness } : null; })
-      .catch(function () { return null; });
-  })).then(function (results) {
-    var got = results.filter(Boolean);
+  return fetchDrandAnswers(round).then(function (got) {
     if (!got.length) return { ok: false, reason: 'no mirror answered' };
     var values = {};
     got.forEach(function (g) { values[g.randomness] = (values[g.randomness] || 0) + 1; });
@@ -921,6 +932,21 @@ function fetchDrandRound(round) {
     }
     return { ok: true, randomness: distinct[0], mirrors: got.length, asked: DRAND_MIRRORS.length };
   });
+}
+
+/*
+ * Check a receipt's client seed against its drand round, the same check
+ * `node verify.js` makes (engine judgeBeacon). Without it a host could pick
+ * any client seed after the reveal and the page would still say VERIFIED.
+ * Resolves null for a seed typed by hand, else {state, detail}.
+ */
+function checkBeacon(receipt) {
+  var pre = F.judgeBeacon(receipt, []);
+  if (!pre || pre.state === 'fail') return Promise.resolve(pre);
+  var e = receipt.entropy;
+  return fetchDrandAnswers(e.round, e.chain).then(function (got) {
+    return F.judgeBeacon(receipt, got.map(function (g) { return g.randomness; }), DRAND_MIRRORS.length);
+  }, function () { return F.judgeBeacon(receipt, [], DRAND_MIRRORS.length); });
 }
 
 var drandTimer = null;
@@ -1479,7 +1505,13 @@ $('reveal').onclick = function () {
   $('r-nonce').textContent = S.receipt.nonce;
   $('revealed').classList.remove('hidden');
   $('reveal').disabled = true;
-  try { S.verified = !!F.verifyReceipt(S.receipt).ok; } catch (e) { S.verified = false; }
+  // Verified only once the seed is also confirmed against drand (if it came from drand).
+  var okNow = false; try { okNow = !!F.verifyReceipt(S.receipt).ok; } catch (e) { okNow = false; }
+  S.verified = false;
+  if (okNow) {
+    var rec = S.receipt;
+    checkBeacon(rec).then(function (b) { if (S.receipt === rec) S.verified = !b || b.state === 'ok'; });
+  }
   logLine('');
   logLine('server seed revealed: ' + S.serverSeed, 'hl');
 };
@@ -1565,7 +1597,41 @@ $('tover').onclick = function () {
 refreshSize();
 setSeedSource('drand');
 
+/*
+ * Verdict for both verifiers. A drand-seeded draw only reads VERIFIED once
+ * the mirrors confirm its client seed; while they are asked it says so, and
+ * if none answers it says the seed was not checked instead of passing it.
+ */
+var verifyRun = 0;
+var BEACON_CHECK = 'Seed is the drand round';
+function paintVerify(checks, state, winner) {
+  renderChecks(checks);
+  var v = {
+    ok: ['ok', '✓ VERIFIED — ' + winner + ' won fairly'],
+    no: ['no', '✗ FAILED — this does not check out'],
+    warn: ['warn', '⚠ REPLAYED — ' + winner + ' wins, but nothing was pinned in advance'],
+    pending: ['warn', '… CHECKING — asking drand for the seed'],
+    unchecked: ['warn', '⚠ NOT FULLY CHECKED — ' + winner + ' replays, but drand could not be reached to check the seed']
+  }[state];
+  $('verdict').className = 'verdict show ' + v[0];
+  $('verdict').textContent = v[1];
+}
+function finishVerify(receipt, checks, state, winner) {
+  var run = ++verifyRun;
+  var pre = state === 'no' ? null : F.judgeBeacon(receipt, []);
+  if (!pre) { paintVerify(checks, state, winner); return; }
+  function row(b) { return { name: BEACON_CHECK, ok: b.state === 'ok' ? true : (b.state === 'fail' ? false : null), detail: b.detail }; }
+  if (pre.state === 'fail') { paintVerify(checks.concat([row(pre)]), 'no', winner); return; }
+  paintVerify(checks.concat([{ name: BEACON_CHECK, ok: null, detail: 'asking the drand mirrors for round ' + receipt.entropy.round + '…' }]), 'pending', winner);
+  checkBeacon(receipt).then(function (b) {
+    if (run !== verifyRun) return;   // a newer verify replaced this one
+    var next = b.state === 'fail' ? 'no' : (b.state === 'unknown' ? (state === 'ok' ? 'unchecked' : state) : state);
+    paintVerify(checks.concat([row(b)]), next, winner);
+  });
+}
+
 $('doverify').onclick = function () {
+  verifyRun++;
   $('v-err').textContent = '';
   $('checks').innerHTML = '';
   $('verdict').className = 'verdict';
@@ -1578,12 +1644,7 @@ $('doverify').onclick = function () {
   try { out = F.verifyReceipt(r); }
   catch (e) { $('v-err').textContent = String(e.message || e); return; }
 
-  $('verdict').className = 'verdict show ' + (out.ok ? 'ok' : 'no');
-  $('verdict').textContent = out.ok
-    ? '✓ VERIFIED — ' + (out.winners[0] || '?') + ' won fairly'
-    : '✗ FAILED — this receipt does not check out';
-
-  renderChecks(out.checks);
+  finishVerify(r, out.checks, out.ok ? 'ok' : 'no', out.winners[0] || '?');
 };
 
 /* --------------------- verify: labelled fields -------------------- */
@@ -1753,6 +1814,7 @@ $('csv-file').onchange = function (e) {
 };
 
 $('doverify-fields').onclick = function () {
+  verifyRun++;
   $('v-err').textContent = '';
   $('checks').innerHTML = '';
   $('verdict').className = 'verdict';
@@ -1817,18 +1879,7 @@ $('doverify-fields').onclick = function () {
 
   checks.push({ name: 'Replay result', ok: true,
     detail: res.winners.join(', ') + '   (' + roster.length + ' entries, ' + res.bytesUsed + ' random bytes consumed)' });
-  renderChecks(checks);
-
-  if (failed) {
-    $('verdict').className = 'verdict show no';
-    $('verdict').textContent = '✗ FAILED — this does not check out';
-  } else if (unproven) {
-    $('verdict').className = 'verdict show warn';
-    $('verdict').textContent = '⚠ REPLAYED — ' + res.winners[0] + ' wins, but nothing was pinned in advance';
-  } else {
-    $('verdict').className = 'verdict show ok';
-    $('verdict').textContent = '✓ VERIFIED — ' + res.winners[0] + ' won fairly';
-  }
+  finishVerify(p, checks, failed ? 'no' : (unproven ? 'warn' : 'ok'), res.winners[0]);
 };
 
 /* Hooks for fun.js (sound, confetti, fun modes, OBS replay). Read-only
@@ -1838,16 +1889,22 @@ window.FairDrawUI = {
   refreshSize: refreshSize, show: show, color: color,
   /* Easy-setup wizard drives the same controls; these are read-only helpers. */
   fetchDrandRound: fetchDrandRound, setSeedSource: setSeedSource, modeLabel: modeLabel,
-  /* OBS / shared replay of an already-revealed receipt. Verifies first. */
+  checkBeacon: checkBeacon,
+  /* OBS / shared replay of an already-revealed receipt. Verifies first,
+     drand seed included; returns a promise. */
   replayReceipt: function (r, visual) {
     var v = F.verifyReceipt(r);
-    if (!v.ok) throw new Error('receipt does not verify');
-    S.mode = r.mode; S.visual = visual || r.mode;
-    S.contestants = F.resolveRoster(r);
-    S.winnerCount = r.winnerCount; S.alternates = r.alternates || 0;
-    S.commit = r.commit; S.drawId = r.drawId; S.serverSeed = r.serverSeed;
-    S.result = F.run(r); S.receipt = r; S.verified = true;
-    show('draw'); play();
+    if (!v.ok) return Promise.reject(new Error('receipt does not verify'));
+    return checkBeacon(r).then(function (b) {
+      if (b && b.state === 'fail') throw new Error('the seed is not the drand round (' + b.detail + ')');
+      S.mode = r.mode; S.visual = visual || r.mode;
+      S.contestants = F.resolveRoster(r);
+      S.winnerCount = r.winnerCount; S.alternates = r.alternates || 0;
+      S.commit = r.commit; S.drawId = r.drawId; S.serverSeed = r.serverSeed;
+      S.result = F.run(r); S.receipt = r; S.verified = !b || b.state === 'ok';
+      show('draw'); play();
+      if (b && b.state === 'unknown') logLine('drand could not be reached, so the seed was not checked', 'crit');
+    });
   }
 };
 

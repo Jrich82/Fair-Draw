@@ -415,8 +415,10 @@ actually closes the grinding gap** rather than making it visible. It needs
 internet at draw time.
 
 The page fetches the round from four independent mirrors and requires them to
-agree. `node verify.js receipt.json` does the same check and fails the receipt
-if the seed is not what the beacon published:
+agree. The in-page verifier, the OBS replay and the winner badge check the
+receipt's client seed against that round the same way, and
+`node verify.js receipt.json` fails the receipt if the seed is not what the
+beacon published:
 
 ```bash
 node verify.js receipt.json

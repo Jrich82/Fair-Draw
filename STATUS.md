@@ -87,6 +87,16 @@ aggressively; a stale copy once made a test pass against code no longer on
 disk. The dev server sends no-cache headers for this reason.
 
 
+## 2026-12-18 — launch blockers (branch `fix/launch-blockers`)
+
+- In-page verifier (JSON and fields), OBS replay and winner badge now check the client seed against the drand round, using the same `engine.judgeBeacon` as `verify.js`. A draw only reads VERIFIED once drand mirrors confirm the seed; if none answers it says the seed was not checked. Mirror requests time out after 8 s.
+- Ticket lines: the `x` form needs a space before it ("Ada x 5"), so names like "alex2024" or "Rex 3" stay whole names. Same rule in easy.js, the classic ticket box and `paramsFromFields`.
+- `verify.js` report now recomputes the Draw ID with the seed source, so drand receipts show the right ID.
+- Opening the verifier or raw fields from the wizard no longer makes classic mode stick; only "Classic / advanced mode" is remembered.
+- Version 1.2.2 (service worker cache), `engine.js?v=4`. Tests: +7 (134 total).
+- Known gaps: not run in a real browser; the live drand check was only exercised with mocked mirrors (drand unreachable from the dev box).
+
+
 ## 2026-11-01 — fix-first polish
 
 - drand beacon is now the default seed source; typed seeds show a "announce publicly first" warning and are locked after the first run (change requires *Start over*).

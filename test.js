@@ -1335,6 +1335,77 @@ test('themes: hint/tag (--faint) and --dim text meet WCAG AA 4.5:1 on every them
   })
 })
 
+/* ------------------------------------------------------------------ *
+ * Launch fixes: ticket names, drand seed check, Draw ID, sticky mode   *
+ * ------------------------------------------------------------------ */
+
+test('tickets: names ending in x or digits stay names ("alex2024", "Rex 3")', function () {
+  const r = FairEasy.parseEntries('alex2024\nRex 3\nMax\nBo, 2')
+  assertEqual(r.kind, 'tickets')
+  assertEqual(JSON.stringify(r.entries), JSON.stringify([
+    { holder: 'alex2024', entries: 1 }, { holder: 'Rex 3', entries: 1 },
+    { holder: 'Max', entries: 1 }, { holder: 'Bo', entries: 2 }]))
+  const names = FairEasy.parseEntries('alex2024\nRex 3\nxena')
+  assertEqual(names.kind, 'names', 'no ticket line, so a plain name list')
+})
+
+test('tickets: "Name x 5" and "Name X5" still count as tickets', function () {
+  const r = FairEasy.parseEntries('Ada x 5\nBo X2\nCass')
+  assertEqual(JSON.stringify(r.entries), JSON.stringify([
+    { holder: 'Ada', entries: 5 }, { holder: 'Bo', entries: 2 }, { holder: 'Cass', entries: 1 }]))
+})
+
+test('tickets: verifier form parses names the same way as the wizard', function () {
+  const p = FairDraw.paramsFromFields({
+    serverSeed: SEED_A, clientSeed: 'c', nonce: 0, mode: 'wheel', winnerCount: 1,
+    rosterKind: 'tickets', rosterText: 'alex2024\nRex 3\nAda x 3\nBo, 2'
+  })
+  assertEqual(JSON.stringify(p.roster.entries), JSON.stringify([
+    { holder: 'alex2024', entries: 1 }, { holder: 'Rex 3', entries: 1 },
+    { holder: 'Ada', entries: 3 }, { holder: 'Bo', entries: 2 }]))
+  const html = require('fs').readFileSync(require('path').join(__dirname, 'index.html'), 'utf8')
+  assert(html.indexOf('[,x]\\s*(\\d+)') === -1, 'classic ticket box no longer uses the loose [,x] pattern')
+})
+
+test('beacon: judgeBeacon passes only the seed drand published for that round', function () {
+  const r = { clientSeed: 'ab'.repeat(32), entropy: { source: 'drand', round: 42 } }
+  assertEqual(FairDraw.judgeBeacon({ entropy: { source: 'manual' } }, []), null, 'typed seed: nothing to check')
+  assertEqual(FairDraw.judgeBeacon(r, []).state, 'unknown', 'no mirror answered')
+  assertEqual(FairDraw.judgeBeacon(r, ['ab'.repeat(32), 'ab'.repeat(32)], 4).state, 'ok')
+  assertEqual(FairDraw.judgeBeacon(r, ['cd'.repeat(32)], 4).state, 'fail', 'host picked another seed')
+  assertEqual(FairDraw.judgeBeacon(r, ['ab'.repeat(32), 'cd'.repeat(32)], 4).state, 'fail', 'mirrors disagree')
+  assertEqual(FairDraw.judgeBeacon({ clientSeed: 'x', entropy: { source: 'drand', round: 0 } }, []).state, 'fail')
+  assertEqual(FairDraw.judgeBeacon({ clientSeed: 'x', entropy: { source: 'drand', round: 5, chain: '../x' } }, []).state, 'fail')
+})
+
+test('beacon: page verifiers, OBS replay and winner badge all run the drand check', function () {
+  const fs = require('fs'), path = require('path')
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8')
+  const wiz = fs.readFileSync(path.join(__dirname, 'wizard.js'), 'utf8')
+  assert(/function checkBeacon\(receipt\)[\s\S]*?F\.judgeBeacon/.test(html), 'page has checkBeacon built on the engine judge')
+  assert(/\$\('doverify'\)\.onclick[\s\S]*?finishVerify\(r,/.test(html), 'JSON verifier goes through finishVerify')
+  assert(/\$\('doverify-fields'\)\.onclick[\s\S]*?finishVerify\(p,/.test(html), 'field verifier goes through finishVerify')
+  assert(/replayReceipt: function[\s\S]*?checkBeacon\(r\)/.test(html), 'OBS replay checks the seed')
+  assert(!/S\.verified = true/.test(html), 'nothing marks a draw verified without the check')
+  assert(/UI\.checkBeacon\(rec\)/.test(wiz), 'wizard badge waits for the check')
+})
+
+test('verify.js: recomputed Draw ID includes the seed source', function () {
+  const src = require('fs').readFileSync(require('path').join(__dirname, 'verify.js'), 'utf8')
+  assert(/receipt\.groupBy, receipt\.draws, receipt\.entropy\)/.test(src), 'report() passes receipt.entropy to drawId')
+  const r = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'beacon-receipt.json'), 'utf8'))
+  const id = FairDraw.drawId(r.commit, r.mode, r.winnerCount, r.roster && r.roster.kind ? r.roster : r.contestants,
+    r.alternates || 0, r.version, r.groupBy, r.draws, r.entropy)
+  assertEqual(id, r.drawId, 'with the entropy, the sample beacon receipt\'s Draw ID recomputes exactly')
+})
+
+test('wizard: only the "Classic / advanced mode" link remembers classic', function () {
+  const wiz = require('fs').readFileSync(require('path').join(__dirname, 'wizard.js'), 'utf8')
+  assert(/function leave\(tab, remember\) \{[^\n]*if \(remember\)/.test(wiz), 'leave() saves classic only when asked')
+  assertEqual((wiz.match(/leave\('[a-z]+', true\)/g) || []).length, 1, 'exactly one caller remembers classic')
+  assert(/Classic \/ advanced mode[^\n]*leave\('setup', true\)/.test(wiz), 'and it is the classic link')
+})
+
 test('easy: easy.js has no Math.random', function () {
   assert(!/Math\.random/.test(require('fs').readFileSync(require('path').join(__dirname, 'easy.js'), 'utf8')), 'no Math.random')
 })

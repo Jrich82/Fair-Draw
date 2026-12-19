@@ -436,8 +436,9 @@ if (params.get('obs') === '1') {
   if (sv) { var mb = document.querySelector('.mode[data-mode="' + sv + '"]'); if (mb) mb.click(); }
   var m = location.hash.match(/receipt=([^&]+)/);
   if (m) {
-    try { UI.replayReceipt(JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(m[1]))))), sv || undefined); }
-    catch (e) { UI.logLine('OBS replay failed: ' + e.message, 'crit'); }
+    var obsFail = function (e) { UI.logLine('OBS replay failed: ' + e.message, 'crit'); };
+    try { UI.replayReceipt(JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(m[1]))))), sv || undefined).catch(obsFail); }
+    catch (e) { obsFail(e); }
   } else UI.show('draw');
 }
 })();

@@ -177,10 +177,12 @@ const DRAND_MIRRORS = [
 ]
 
 async function checkBeacon (receipt) {
-  const e = receipt.entropy
-  if (!e || e.source !== 'drand') return null
-  const chain = e.chain || FairDraw.DRAND.chain
-  const round = e.round
+  // Shape problems (not drand, bad round, bad chain) are settled before any
+  // network call; the verdict itself comes from the engine, which the page uses too.
+  const pre = FairDraw.judgeBeacon(receipt, [])
+  if (!pre || pre.state === 'fail') return pre
+  const chain = receipt.entropy.chain || FairDraw.DRAND.chain
+  const round = receipt.entropy.round
 
   const answers = []
   for (const m of DRAND_MIRRORS) {
@@ -188,32 +190,10 @@ async function checkBeacon (receipt) {
       const res = await fetch(m + '/' + chain + '/public/' + round, { cache: 'no-store' })
       if (!res.ok) continue
       const j = await res.json()
-      if (j && j.round === round && typeof j.randomness === 'string') {
-        answers.push({ mirror: m, randomness: j.randomness })
-      }
+      if (j && j.round === round && typeof j.randomness === 'string') answers.push(j.randomness)
     } catch (err) { /* a mirror being down is not a verification failure */ }
   }
-
-  if (!answers.length) {
-    return { state: 'unknown', detail: 'no drand mirror could be reached, so the seed could not be checked' }
-  }
-  const distinct = [...new Set(answers.map(a => a.randomness))]
-  if (distinct.length > 1) {
-    return { state: 'fail', detail: 'mirrors disagree about round ' + round + ' - do not trust this draw' }
-  }
-  const published = distinct[0]
-  if (published !== receipt.clientSeed) {
-    return {
-      state: 'fail',
-      detail: 'round ' + round + ' published ' + published +
-        ' but the receipt used ' + receipt.clientSeed
-    }
-  }
-  return {
-    state: 'ok',
-    detail: answers.length + ' of ' + DRAND_MIRRORS.length + ' mirrors agree that round ' +
-      round + ' is exactly the client seed used'
-  }
+  return FairDraw.judgeBeacon(receipt, answers, DRAND_MIRRORS.length)
 }
 
 /* ------------------------------------------------------------------ *
@@ -230,7 +210,7 @@ async function report (receipt, source, noBeacon) {
   const entries = FairDraw.resolveRoster(receipt)
   const recomputedId = FairDraw.drawId(receipt.commit, receipt.mode, receipt.winnerCount,
     rosterSpec || receipt.contestants,
-    receipt.alternates || 0, receipt.version, receipt.groupBy, receipt.draws)
+    receipt.alternates || 0, receipt.version, receipt.groupBy, receipt.draws, receipt.entropy)
 
   out()
   out(bold('FairDraw receipt verification'))
